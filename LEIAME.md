@@ -74,8 +74,16 @@ com as duas definidas ou nenhuma), `DSH_PORT` (3079), `PROXY_PORT` (3080),
 
 ```
 bash /root/Ambiente/proxy-dsh/aplicar.sh   # depois de recriar o container
-bash /root/Ambiente/proxy-dsh/testes.mjs http://127.0.0.1:3080
+bash /root/Ambiente/proxy-dsh/testes.mjs http://127.0.0.1:3080 <usuario> <senha>
 bash /root/Ambiente/proxy-dsh/voltar.sh    # rollback
+```
+
+O teste na porta 3080 precisa do usuário e da senha do Basic Auth. Sem eles,
+suba uma instância de teste sem autenticação, como a usada no desenvolvimento:
+
+```
+cd /app/proxy && PROXY_PORT=3081 DSH_PORT=3079 PROXY_USERNAME= PROXY_PASSWORD= node index.js &
+node /root/Ambiente/proxy-dsh/testes.mjs http://127.0.0.1:3081
 ```
 
 Depois de aplicar ou desfazer, **reinicie o container**: o proxy é o processo 1,
@@ -96,8 +104,10 @@ O contrato é: **a raiz nunca responde 3xx**. A suíte cobre:
 - upgrade em `/api/remote.mux`: `101`;
 - `GET /__dsh-status`: `200` mostrando sessão presente e DSH em `200`.
 
-Em 2026-12-11, com o DSH 0.2.2-rc.5 e o container atual: 20 passaram, 0 falharam,
-tanto na instância de teste (porta 3081) quanto na porta 3080 depois do reinício.
+Em 2026-12-11, com o DSH 0.2.2-rc.5 e o container atual: **20 passaram, 0
+falharam** na instância de teste (porta 3081). Na porta 3080, a suíte roda
+depois do reinício do container que carrega esta versão; enquanto o proxy antigo
+estiver em memória, ela falha de propósito (`GET /` devolve 303).
 
 ## Limites conhecidos
 
