@@ -109,6 +109,28 @@ falharam** na instância de teste (porta 3081). Na porta 3080, a suíte roda
 depois do reinício do container que carrega esta versão; enquanto o proxy antigo
 estiver em memória, ela falha de propósito (`GET /` devolve 303).
 
+## Botão de recuperação do DSH
+
+O proxy serve uma página de recuperação e um endpoint para reiniciar o DSH sem
+derrubar o container:
+
+| Rota | O que faz |
+|---|---|
+| `GET /__dsh-recovery` | Página com o estado do DSH e o botão **Reiniciar o DSH** |
+| `POST /__dsh-restart` | Executa `reiniciar-dsh.sh` em segundo plano e responde `202` |
+| `GET /__dsh-status` | JSON de diagnóstico (já existia) |
+
+As três rotas ficam atrás do Basic Auth do proxy. O botão chama o `POST`, espera
+30 segundos e recarrega a página. O endpoint aceita apenas `POST`; `GET` recebe
+`405`, e um segundo `POST` enquanto o primeiro ainda roda recebe `409`.
+
+O script usado é `/root/Ambiente/bin/reiniciar-dsh.sh`. Para testar sem reiniciar
+de verdade, suba uma instância com `DSH_RESTART_SCRIPT=/bin/true`.
+
+O `POST` reinicia **apenas o DSH**. O proxy e o container continuam de pé. Se o
+container inteiro estiver fora, a página não abre; para esse caso existe o SSH de
+reserva e o `subir-dsh.ps1` no Windows.
+
 ## Limites conhecidos
 
 - **Uma sessão para todos**: o navegador perde o cookie próprio. É aceitável

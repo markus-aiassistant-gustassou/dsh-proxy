@@ -1,6 +1,7 @@
 const http = require('http');
 const httpProxy = require('http-proxy');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 const {
   serveIndex,
   injectIntoHead,
@@ -8,6 +9,7 @@ const {
   invalidateSession,
   stripDshCookies,
   requestStatus,
+  sendRecovery,
 } = require('./upstream-token.js');
 const { attachBodyTransform } = require('./compression.js');
 
@@ -19,6 +21,11 @@ const LISTEN_PORT = Number(process.env.PROXY_PORT) || 3080;
 const TARGET_ORIGIN = `http://127.0.0.1:${DSH_PORT}`;
 const AUTH_REALM = 'dsh-proxy';
 const STATUS_PATH = '/__dsh-status';
+const RECOVERY_PATH = '/__dsh-recovery';
+const RESTART_PATH = '/__dsh-restart';
+// Script que reinicia só o DSH, sem derrubar o container. Pode ser trocado no teste.
+const RESTART_SCRIPT = process.env.DSH_RESTART_SCRIPT || '/root/Ambiente/bin/reiniciar-dsh.sh';
+let restarting = false;
 
 // Basic Auth：用户名/密码通过环境变量设置。
 // 两个都设置了才启用认证；任一未设置则完全放行（不需要认证）。
@@ -193,6 +200,51 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // Página de recuperação: funciona mesmo com o DSH fora do ar.
+    if (pathname === RECOVERY_PATH) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        sendPlain(res, 405, 'method not allowed', { Allow: 'GET, HEAD' });
+        return;
+      }
+      const status = await requestStatus(TARGET_ORIGIN);
+      sendRecovery(res, status, RESTART_PATH);
+      return;
+    }
+
+    // Reinicia somente o DSH, em segundo plano, sem derrubar o proxy/container.
+    if (pathname === RESTART_PATH) {
+      if (req.method !== 'POST') {
+        sendPlain(res, 405, 'method not allowed', { Allow: 'POST' });
+        return;
+      }
+      if (restarting) {
+        sendPlain(res, 409, 'já existe um reinício em andamento');
+        return;
+      }
+      restarting = true;
+      setTimeout(() => { restarting = false; }, 5 * 60 * 1000).unref();
+      try {
+        const child = spawn('sh', [RESTART_SCRIPT], { detached: true, stdio: 'ignore' });
+        child.on('error', (err) => {
+          restarting = false;
+          console.error(`[proxy] falha ao executar ${RESTART_SCRIPT}: ${err && err.message ? err.message : err}`);
+        });
+        child.on('exit', (code) => {
+          restarting = false;
+          console.log(`[proxy] reinicio do DSH terminou (code=${code})`);
+        });
+        child.unref();
+        console.log(`[proxy] reinicio do DSH solicitado; script ${RESTART_SCRIPT}`);
+        res.writeHead(202, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, iniciadoEm: new Date().toISOString(), script: RESTART_SCRIPT }));
+      } catch (err) {
+        restarting = false;
+        console.error(`[proxy] falha ao iniciar ${RESTART_SCRIPT}: ${err && err.message ? err.message : err}`);
+        sendPlain(res, 500, 'não consegui iniciar o reinício do DSH');
+      }
+      return;
+    }
+
     const session = await ensureSession(TARGET_ORIGIN);
 
     // 页面 inicial (e /index.html): respondida pelo próprio proxy, sem redirecionamento.
@@ -200,6 +252,7 @@ const server = http.createServer(async (req, res) => {
       const handled = await serveIndex(req, res, {
         origin: TARGET_ORIGIN,
         transformHtml: html => injectIntoHead(html, POLYFILL),
+        restartUrl: RESTART_PATH,
       });
       if (handled) return;
     }

@@ -26,11 +26,11 @@ function ok(name, condition, detail) {
   }
 }
 
-function req(path, { method = 'GET', cookie, host } = {}) {
+function req(path, { method = 'GET', cookie, host, noAuth = false } = {}) {
   return new Promise((resolve, reject) => {
     const headers = { host: host || baseUrl.host }
     if (cookie) headers.cookie = cookie
-    if (auth) headers.authorization = auth
+    if (auth && !noAuth) headers.authorization = auth
     const r = http.request({
       host: baseUrl.hostname,
       port: baseUrl.port,
@@ -144,6 +144,20 @@ const statusJson = (() => { try { return JSON.parse(status.body) } catch { retur
 ok('GET /__dsh-status responde 200', status.status === 200, `status ${status.status}`)
 ok('GET /__dsh-status informa sessao presente', Boolean(statusJson && statusJson.sessao && statusJson.sessao.presente), status.body.slice(0, 200))
 ok('GET /__dsh-status ve o DSH em 200', Boolean(statusJson && statusJson.upstream && statusJson.upstream.status === 200), status.body.slice(0, 200))
+
+// 9. Página de recuperação e botão de reinício.
+const recovery = await req('/__dsh-recovery')
+ok('GET /__dsh-recovery responde 200', recovery.status === 200, `status ${recovery.status}`)
+ok('GET /__dsh-recovery entrega HTML', String(recovery.headers['content-type'] || '').includes('text/html'))
+ok('GET /__dsh-recovery tem o botao', recovery.body.includes('Reiniciar o DSH'))
+
+const restartGet = await req('/__dsh-restart')
+ok('GET /__dsh-restart recusa GET', restartGet.status === 405, `status ${restartGet.status}`)
+
+if (auth) {
+  const restartNoAuth = await req('/__dsh-restart', { method: 'POST', noAuth: true })
+  ok('POST /__dsh-restart sem auth responde 401', restartNoAuth.status === 401, `status ${restartNoAuth.status}`)
+}
 
 console.log(`\n${passou} passaram, ${falhou} falharam`)
 process.exit(falhou === 0 ? 0 : 1)

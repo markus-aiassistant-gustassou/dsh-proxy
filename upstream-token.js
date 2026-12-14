@@ -452,6 +452,40 @@ function sendRaw(r, res, transformHtml, extraSetCookies) {
   return true;
 }
 
+// Botão que pede o reinício do DSH ao proxy. O endpoint é protegido pelo Basic Auth
+// e o script só reinicia o DSH, sem derrubar o container.
+function restartButtonHtml(url) {
+  if (!url) return '';
+  return `<p><button id="dsh-restart" type="button">Reiniciar o DSH</button></p>
+<script>
+(function(){
+  var b = document.getElementById('dsh-restart');
+  if (!b) return;
+  b.addEventListener('click', async function(){
+    b.disabled = true;
+    b.textContent = 'Reiniciando...';
+    try {
+      var r = await fetch(${JSON.stringify(url)}, { method: 'POST' });
+      if (r.status === 202 || r.ok) {
+        b.textContent = 'Reinício pedido. Recarregue em 30 segundos.';
+        setTimeout(function(){ location.reload(); }, 30000);
+      } else if (r.status === 401) {
+        b.textContent = 'Sessão expirada. Recarregue a página e autentique de novo.';
+      } else if (r.status === 409) {
+        b.textContent = 'Já existe um reinício em andamento.';
+      } else {
+        b.textContent = 'Falhou (HTTP ' + r.status + ').';
+        b.disabled = false;
+      }
+    } catch (e) {
+      b.textContent = 'Falhou: ' + e;
+      b.disabled = false;
+    }
+  });
+})();
+</script>`;
+}
+
 // Página de diagnóstico: sempre 200, sempre HTML, sempre com link para tentar de novo.
 // É a peça que substitui o ERR_TOO_MANY_REDIRECTS do navegador.
 function sendDiagnostic(res, details) {
@@ -465,6 +499,7 @@ function sendDiagnostic(res, details) {
     `horário: ${new Date().toISOString()}`,
     `cookies antigos removidos: ${stale.length ? stale.join(', ') : 'nenhum'}`,
   ];
+  const botao = d.restartUrl ? restartButtonHtml(d.restartUrl) : '';
   const html = `<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -475,6 +510,8 @@ body{margin:0;padding:24px;font:16px/1.55 system-ui,-apple-system,Segoe UI,Robot
 h1{font-size:1.35rem;margin:0 0 .75rem}
 p{margin:.6rem 0}
 a.botao{display:inline-block;margin:1rem 0;padding:.65rem 1.1rem;border-radius:.6rem;background:#2f6feb;color:#fff;text-decoration:none;font-weight:600}
+button{display:inline-block;margin:1rem 0;padding:.65rem 1.1rem;border:0;border-radius:.6rem;background:#b42318;color:#fff;font:600 1rem system-ui,sans-serif;cursor:pointer}
+button:disabled{opacity:.6;cursor:default}
 pre{background:rgba(127,127,127,.12);padding:.75rem;border-radius:.5rem;overflow:auto;font-size:.85rem;white-space:pre-wrap}
 small{opacity:.75}
 </style></head><body>
@@ -482,6 +519,7 @@ small{opacity:.75}
 <p>O proxy não conseguiu obter uma sessão válida do DSH para entregar a interface.</p>
 <p>Isso não é problema de rede, Tailscale ou porta. O DSH não respondeu com a página e o proxy preferiu mostrar esta mensagem a entrar em laço de redirecionamento.</p>
 <p><a class="botao" href="./">Tentar de novo</a></p>
+${botao}
 <p><small>Se o erro continuar, o DSH pode estar fora do ar dentro do container.</small></p>
 <pre>${lines.map(escapeHtml).join('\n')}</pre>
 </body></html>`;
@@ -492,6 +530,46 @@ small{opacity:.75}
   const removals = deletionCookies(stale);
   if (removals.length) hs['Set-Cookie'] = removals;
   res.writeHead(200, hs);
+  res.end(html);
+  return true;
+}
+
+// Página de recuperação: sempre 200, mostra o estado do DSH e o botão.
+function sendRecovery(res, status, restartUrl) {
+  const d = status || {};
+  const up = d.upstream || {};
+  const noAr = up.status === 200;
+  const linhas = [
+    `agora: ${d.agora || new Date().toISOString()}`,
+    `DSH: ${up.status === undefined ? 'sem resposta' : `HTTP ${up.status}`}${up.erro ? ` (${up.erro})` : ''}`,
+    `sessão: ${d.sessao && d.sessao.presente ? 'presente' : 'ausente'}`,
+    `token: ${d.token && d.token.presente ? (d.token.mascarado || 'presente') : 'ausente'}`,
+    `versão do DSH: ${d.dsh || 'desconhecida'}`,
+  ];
+  const html = `<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recuperação do DSH</title>
+<style>
+:root{color-scheme:light dark}
+body{margin:0;padding:24px;font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:44rem}
+h1{font-size:1.35rem;margin:0 0 .75rem}
+p{margin:.6rem 0}
+a{color:#2f6feb}
+button{display:inline-block;margin:1rem 0;padding:.65rem 1.1rem;border:0;border-radius:.6rem;background:#b42318;color:#fff;font:600 1rem system-ui,sans-serif;cursor:pointer}
+button:disabled{opacity:.6;cursor:default}
+pre{background:rgba(127,127,127,.12);padding:.75rem;border-radius:.5rem;overflow:auto;font-size:.85rem;white-space:pre-wrap}
+small{opacity:.75}
+</style></head><body>
+<h1>Recuperação do DSH</h1>
+<p>O proxy está no ar. Isto é o que ele vê do DSH agora:</p>
+<p><strong>${noAr ? 'DSH no ar' : 'DSH fora do ar'}</strong></p>
+${restartButtonHtml(restartUrl)}
+<p><a href="./">Abrir o DSH</a></p>
+<pre>${linhas.map(escapeHtml).join('\n')}</pre>
+<p><small>Este botão reinicia apenas o DSH. O container e o proxy continuam de pé. Se ele não resolver, use o SSH de reserva.</small></p>
+</body></html>`;
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
   res.end(html);
   return true;
 }
@@ -560,6 +638,7 @@ async function serveIndex(req, res, ctx) {
       hasSession: Boolean(currentSession()),
       error: lastError || SESSION.lastError || '',
       staleNames,
+      restartUrl: ctx.restartUrl || '',
     });
   }
 
@@ -610,4 +689,5 @@ module.exports = {
   deletionCookies,
   maskToken,
   requestStatus,
+  sendRecovery,
 };
